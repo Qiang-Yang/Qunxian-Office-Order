@@ -49,3 +49,27 @@ export async function deactivateRoom(formData: FormData) {
   revalidatePath("/admin/rooms");
   revalidatePath("/calendar");
 }
+
+export async function deleteRoom(formData: FormData) {
+  await requireAdmin();
+  const id = String(formData.get("id") || "");
+
+  const room = await db.room.findUnique({
+    where: { id },
+    include: { _count: { select: { bookings: true } } },
+  });
+
+  if (!room) {
+    redirect(`/admin/rooms?error=${encodeMessageParam("会议室不存在")}`);
+  }
+
+  if (room._count.bookings > 0) {
+    redirect(`/admin/rooms?error=${encodeMessageParam("该会议室已有预约历史，不能删除；可以取消启用后保存，让它不再出现在预约日历中。")}`);
+  }
+
+  await db.room.delete({ where: { id } });
+
+  revalidatePath("/admin/rooms");
+  revalidatePath("/calendar");
+  redirect(`/admin/rooms?success=${encodeMessageParam("会议室已删除")}`);
+}
