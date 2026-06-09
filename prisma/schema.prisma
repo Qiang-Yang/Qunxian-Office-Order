@@ -1,0 +1,112 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  EMPLOYEE
+}
+
+enum BookingStatus {
+  ACTIVE
+  CANCELLED
+}
+
+enum AuditAction {
+  CREATED
+  UPDATED
+  CANCELLED
+}
+
+model User {
+  id                   String         @id @default(cuid())
+  username             String         @unique
+  passwordHash         String
+  role                 Role           @default(EMPLOYEE)
+  createdAt            DateTime       @default(now())
+  sessions             Session[]
+  createdBookings      Booking[]      @relation("BookingCreator")
+  cancelledBookings    Booking[]      @relation("BookingCanceller")
+  audits               BookingAudit[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Room {
+  id        String    @id @default(cuid())
+  name      String
+  address   String
+  capacity  Int       @default(8)
+  color     String    @default("#2563eb")
+  sortOrder Int       @default(0)
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  bookings  Booking[]
+}
+
+model Person {
+  id          String          @id @default(cuid())
+  name        String          @unique
+  usageCount  Int             @default(0)
+  lastUsedAt  DateTime?
+  createdAt   DateTime        @default(now())
+  bookings    BookingPerson[]
+}
+
+model Booking {
+  id             String          @id @default(cuid())
+  title          String
+  roomId         String
+  startAt        DateTime
+  endAt          DateTime
+  organizerName  String
+  creatorId      String
+  status         BookingStatus   @default(ACTIVE)
+  cancelReason   String?
+  cancelledById  String?
+  cancelledAt    DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  room           Room            @relation(fields: [roomId], references: [id])
+  creator        User            @relation("BookingCreator", fields: [creatorId], references: [id])
+  cancelledBy    User?           @relation("BookingCanceller", fields: [cancelledById], references: [id])
+  people         BookingPerson[]
+  audits         BookingAudit[]
+
+  @@index([roomId, startAt, endAt])
+  @@index([creatorId])
+  @@index([status])
+}
+
+model BookingPerson {
+  bookingId String
+  personId  String
+  booking   Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  person    Person  @relation(fields: [personId], references: [id], onDelete: Cascade)
+
+  @@id([bookingId, personId])
+}
+
+model BookingAudit {
+  id        String      @id @default(cuid())
+  bookingId String
+  action    AuditAction
+  actorId   String
+  snapshot  String
+  createdAt DateTime    @default(now())
+  booking   Booking     @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  actor     User        @relation(fields: [actorId], references: [id])
+}
