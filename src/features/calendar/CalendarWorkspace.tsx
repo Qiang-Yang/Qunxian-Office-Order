@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { cancelBooking, createBooking, updateBooking } from "@/features/bookings/actions";
 import {
   CalendarView,
@@ -62,8 +62,9 @@ type CalendarWorkspaceProps = {
 const HOURS = Array.from({ length: 13 }, (_, index) => index + 8);
 const WORK_START_MINUTES = 8 * 60;
 const WORK_END_MINUTES = 21 * 60;
-const SLOT_HEIGHT = 72;
 const MINUTES_PER_HOUR = 60;
+const HOUR_ROW_HEIGHT = 72;
+const MEETING_TITLE_SUGGESTIONS = ["家长邀约", "渠道接待", "家校沟通"];
 
 type TimeSlotTarget = {
   roomId: string;
@@ -98,6 +99,7 @@ export function CalendarWorkspace({ rooms, people, bookings, user, message, erro
 
   const days = useMemo(() => getVisibleDays(anchor, view), [anchor, view]);
   const visibleRooms = rooms.filter((room) => room.isActive && (roomFilter === "all" || room.id === roomFilter));
+  const roomById = useMemo(() => new Map(rooms.map((room) => [room.id, room])), [rooms]);
   const normalizedKeyword = keyword.trim().toLowerCase();
 
   const filteredBookings = bookings.filter((booking) => {
@@ -218,6 +220,7 @@ export function CalendarWorkspace({ rooms, people, bookings, user, message, erro
             <TimeGrid
               days={days}
               rooms={visibleRooms}
+              roomById={roomById}
               bookings={filteredBookings}
               onSelect={setSelected}
               onDraftSelection={applyDraftSelection}
@@ -255,18 +258,22 @@ export function CalendarWorkspace({ rooms, people, bookings, user, message, erro
 function TimeGrid({
   days,
   rooms,
+  roomById,
   bookings,
   onSelect,
   onDraftSelection,
 }: {
   days: Date[];
   rooms: Room[];
+  roomById: Map<string, Room>;
   bookings: Booking[];
   onSelect: (booking: Booking) => void;
   onDraftSelection: (selection: DraftSelection) => void;
 }) {
   const [hoverTarget, setHoverTarget] = useState<TimeSlotTarget | null>(null);
   const [lockedStartLine, setLockedStartLine] = useState<LockedTimeLine | null>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const columns = days.flatMap((day) => rooms.map((room) => ({ day, room })));
 
   function selectionFromLines(startLine: LockedTimeLine, endTarget: TimeSlotTarget): DraftSelection {
     const earliest = Math.min(startLine.minutes, endTarget.minutes);
@@ -280,10 +287,6 @@ function TimeGrid({
       startAt: dateWithMinutes(startLine.day, startMinutes),
       endAt: dateWithMinutes(startLine.day, endMinutes),
     };
-  }
-
-  function handleSlotHover(target: TimeSlotTarget) {
-    setHoverTarget(target);
   }
 
   function handleSlotClick(target: TimeSlotTarget) {
@@ -314,34 +317,61 @@ function TimeGrid({
     if (!lockedStartLine) setHoverTarget(null);
   }
 
+  function handleGridPointerMove(event: React.PointerEvent<HTMLDivElement>) {
+    const grid = gridRef.current;
+    if (!grid || columns.length === 0) return;
+
+    const columnIndex = Array.from(grid.querySelectorAll<HTMLElement>("[data-time-column]")).findIndex((element) => {
+      const rect = element.getBoundingClientRect();
+      return event.clientX >= rect.left && event.clientX <= rect.right;
+    });
+    const firstHourCell = grid.querySelector<HTMLElement>("[data-hour-start='true']");
+    if (columnIndex < 0 || !firstHourCell) return;
+
+    const rowTop = firstHourCell.getBoundingClientRect().top;
+    const offsetY = clampMinutes(event.clientY - rowTop, 0, HOURS.length * HOUR_ROW_HEIGHT);
+    const minutesFromStart = roundToFiveMinutes((offsetY / HOUR_ROW_HEIGHT) * MINUTES_PER_HOUR);
+    const minutes = clampMinutes(WORK_START_MINUTES + minutesFromStart, WORK_START_MINUTES, WORK_END_MINUTES);
+    const column = columns[columnIndex];
+
+    if (column) {
+      setHoverTarget({ roomId: column.room.id, date: column.day, minutes });
+    }
+  }
+
   return (
     <div className="overflow-auto" onMouseLeave={clearPreview}>
       <div
+        ref={gridRef}
         className="grid min-w-[920px]"
-        style={{ gridTemplateColumns: `80px repeat(${Math.max(days.length * Math.max(rooms.length, 1), 1)}, minmax(150px, 1fr))` }}
+        style={{ gridTemplateColumns: `80px repeat(${Math.max(columns.length, 1)}, minmax(170px, 1fr))` }}
+        onPointerMove={handleGridPointerMove}
       >
         <div className="sticky left-0 z-10 border-b border-r border-[var(--line)] bg-white p-2 text-xs font-semibold text-[var(--muted)]">
           时间
         </div>
-        {days.flatMap((day) =>
-          rooms.map((room) => (
-            <div key={`${toDateInputValue(day)}-${room.id}`} className="border-b border-r border-[var(--line)] bg-[#f9fbfd] p-2">
-              <p className="text-xs font-semibold">{formatDate(day)}</p>
-              <p className="truncate text-xs text-[var(--muted)]">{room.name}</p>
-            </div>
-          )),
-        )}
+        {columns.map(({ day, room }) => (
+          <div
+            key={`${toDateInputValue(day)}-${room.id}`}
+            data-time-column
+            className="border-b border-r border-[var(--line)] p-2"
+            style={{ backgroundColor: `${room.color}18`, boxShadow: `inset 0 3px 0 ${room.color}` }}
+          >
+            <p className="text-xs font-semibold">{formatDate(day)}</p>
+            <p className="mt-1 truncate text-xs text-[var(--muted)]">{room.name}</p>
+          </div>
+        ))}
         {HOURS.map((hour) => (
           <HourRow
             key={hour}
             hour={hour}
             days={days}
             rooms={rooms}
+            roomById={roomById}
             bookings={bookings}
             hoverTarget={hoverTarget}
             lockedStartLine={lockedStartLine}
             onSelect={onSelect}
-            onSlotHover={handleSlotHover}
             onSlotClick={handleSlotClick}
           />
         ))}
@@ -354,26 +384,29 @@ function HourRow({
   hour,
   days,
   rooms,
+  roomById,
   bookings,
   hoverTarget,
   lockedStartLine,
   onSelect,
-  onSlotHover,
   onSlotClick,
 }: {
   hour: number;
   days: Date[];
   rooms: Room[];
+  roomById: Map<string, Room>;
   bookings: Booking[];
   hoverTarget: TimeSlotTarget | null;
   lockedStartLine: LockedTimeLine | null;
   onSelect: (booking: Booking) => void;
-  onSlotHover: (target: TimeSlotTarget) => void;
   onSlotClick: (target: TimeSlotTarget) => void;
 }) {
   return (
     <>
-      <div className="sticky left-0 z-10 min-h-[72px] border-b border-r border-[var(--line)] bg-white p-2 text-xs font-semibold text-[var(--muted)]">
+      <div
+        className="sticky left-0 z-10 min-h-[72px] border-b border-r border-[var(--line)] bg-white p-2 text-xs font-semibold text-[var(--muted)]"
+        data-hour-start={hour === HOURS[0] ? "true" : undefined}
+      >
         {String(hour).padStart(2, "0")}:00
       </div>
       {days.flatMap((day) =>
@@ -383,25 +416,22 @@ function HourRow({
           const cellEnd = new Date(day);
           cellEnd.setHours(hour + 1, 0, 0, 0);
           const hourStartMinutes = hour * MINUTES_PER_HOUR;
-          const cellBookings = bookings.filter(
-            (booking) =>
-              booking.roomId === room.id &&
-              booking.status === "ACTIVE" &&
-              new Date(booking.startAt) < cellEnd &&
-              new Date(booking.endAt) > cellStart,
-          );
+          const cellBookings = bookings.filter((booking) => {
+            const bookingStart = new Date(booking.startAt);
+            return booking.roomId === room.id && booking.status === "ACTIVE" && bookingStart >= cellStart && bookingStart < cellEnd;
+          });
           const hoverLine =
             hoverTarget?.roomId === room.id &&
             isSameDay(hoverTarget.date, day) &&
             hoverTarget.minutes >= hourStartMinutes &&
-            hoverTarget.minutes <= hourStartMinutes + MINUTES_PER_HOUR
+            hoverTarget.minutes < hourStartMinutes + MINUTES_PER_HOUR
               ? hoverTarget.minutes
               : null;
           const lockedLine =
             lockedStartLine?.roomId === room.id &&
             isSameDay(lockedStartLine.day, day) &&
             lockedStartLine.minutes >= hourStartMinutes &&
-            lockedStartLine.minutes <= hourStartMinutes + MINUTES_PER_HOUR
+            lockedStartLine.minutes < hourStartMinutes + MINUTES_PER_HOUR
               ? lockedStartLine.minutes
               : null;
           const hasActiveRange =
@@ -416,24 +446,21 @@ function HourRow({
             rangeEnd !== null &&
             rangeStart < hourStartMinutes + MINUTES_PER_HOUR &&
             rangeEnd > hourStartMinutes;
-          const rangeTop =
+          const rangeTopPercent =
             rangeStart !== null
-              ? ((clampMinutes(rangeStart, hourStartMinutes, hourStartMinutes + MINUTES_PER_HOUR) - hourStartMinutes) /
-                  MINUTES_PER_HOUR) *
-                SLOT_HEIGHT
+              ? ((clampMinutes(rangeStart, hourStartMinutes, hourStartMinutes + MINUTES_PER_HOUR) - hourStartMinutes) / MINUTES_PER_HOUR) * 100
               : 0;
-          const rangeBottom =
+          const rangeBottomPercent =
             rangeEnd !== null
-              ? ((clampMinutes(rangeEnd, hourStartMinutes, hourStartMinutes + MINUTES_PER_HOUR) - hourStartMinutes) /
-                  MINUTES_PER_HOUR) *
-                SLOT_HEIGHT
+              ? ((clampMinutes(rangeEnd, hourStartMinutes, hourStartMinutes + MINUTES_PER_HOUR) - hourStartMinutes) / MINUTES_PER_HOUR) * 100
               : 0;
-          const rangeHeight = Math.max(rangeBottom - rangeTop, 0);
+          const rangeHeightPercent = Math.max(rangeBottomPercent - rangeTopPercent, 0);
 
           function targetFromPointer(event: React.MouseEvent<HTMLDivElement> | React.PointerEvent<HTMLDivElement>): TimeSlotTarget {
             const rect = event.currentTarget.getBoundingClientRect();
-            const offsetY = clampMinutes(event.clientY - rect.top, 0, SLOT_HEIGHT);
-            const minutesIntoHour = roundToFiveMinutes((offsetY / SLOT_HEIGHT) * MINUTES_PER_HOUR);
+            const cellHeight = Math.max(rect.height, 1);
+            const offsetY = clampMinutes(event.clientY - rect.top, 0, cellHeight);
+            const minutesIntoHour = roundToFiveMinutes((offsetY / cellHeight) * MINUTES_PER_HOUR);
             const minutes = clampMinutes(hourStartMinutes + minutesIntoHour, WORK_START_MINUTES, WORK_END_MINUTES);
 
             return {
@@ -446,16 +473,17 @@ function HourRow({
           return (
             <div
               key={`${toDateInputValue(day)}-${room.id}-${hour}`}
-              className="relative min-h-[72px] select-none border-b border-r border-[var(--line)] bg-white p-1.5"
-              onPointerMove={(event) => onSlotHover(targetFromPointer(event))}
+              className={`relative h-[72px] select-none overflow-visible border-b border-r border-[var(--line)] bg-white p-1.5 ${
+                cellBookings.length ? "z-40" : "z-0"
+              }`}
               onClick={(event) => {
                 onSlotClick(targetFromPointer(event));
               }}
             >
-              {rangeOverlapsCell && rangeHeight > 0 ? (
+              {rangeOverlapsCell && rangeHeightPercent > 0 ? (
                 <div
                   className="pointer-events-none absolute left-1 right-1 z-10 rounded-sm bg-blue-100/40"
-                  style={{ top: rangeTop, height: rangeHeight }}
+                  style={{ top: `${rangeTopPercent}%`, height: `${rangeHeightPercent}%` }}
                 />
               ) : null}
               {lockedLine !== null ? (
@@ -474,27 +502,25 @@ function HourRow({
                   label={`${lockedStartLine ? "结束" : "选择"} ${formatTime(dateWithMinutes(day, hoverLine))}`}
                 />
               ) : null}
-              <div className="relative z-20 space-y-1">
-                {cellBookings.map((booking) => (
-                  <button
-                    key={booking.id}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onPointerMove={(event) => event.stopPropagation()}
-                    onPointerUp={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      onSelect(booking);
-                    }}
-                    className="focus-ring w-full rounded-md border px-2 py-1.5 text-left text-xs shadow-sm"
-                    style={{ borderColor: room.color, backgroundColor: `${room.color}18` }}
-                  >
-                    <span className="block font-semibold">{booking.title}</span>
-                    <span className="block text-[var(--muted)]">
-                      {formatTime(new Date(booking.startAt))}-{formatTime(new Date(booking.endAt))}
-                    </span>
-                    <span className="block truncate">{booking.organizerName}</span>
-                  </button>
-                ))}
+              <div className="absolute inset-0 z-40">
+                {cellBookings.map((booking) => {
+                  const start = new Date(booking.startAt);
+                  const end = new Date(booking.endAt);
+                  const startMinutes = start.getHours() * MINUTES_PER_HOUR + start.getMinutes();
+                  const durationMinutes = Math.max((end.getTime() - start.getTime()) / 60000, 5);
+                  const topPercent = ((startMinutes - hourStartMinutes) / MINUTES_PER_HOUR) * 100;
+                  const heightPx = (durationMinutes / MINUTES_PER_HOUR) * HOUR_ROW_HEIGHT;
+
+                  return (
+                    <div
+                      key={booking.id}
+                      className="absolute left-1 right-1"
+                      style={{ top: `${topPercent}%`, height: heightPx, minHeight: 34 }}
+                    >
+                      <BookingChip booking={booking} room={roomById.get(booking.roomId)} onSelect={onSelect} />
+                    </div>
+                  );
+                })}
               </div>
             </div>
           );
@@ -515,7 +541,7 @@ function TimeLine({
   tone: "hover" | "locked" | "end";
   label: string;
 }) {
-  const top = ((minutes - hourStartMinutes) / MINUTES_PER_HOUR) * SLOT_HEIGHT;
+  const top = ((minutes - hourStartMinutes) / MINUTES_PER_HOUR) * 100;
   const styles = {
     hover: "border-blue-500 bg-blue-500/10 text-blue-700",
     locked: "border-slate-900 bg-slate-900/10 text-slate-900",
@@ -523,11 +549,76 @@ function TimeLine({
   };
 
   return (
-    <div className="pointer-events-none absolute left-1 right-1 z-30" style={{ top }}>
+    <div className="pointer-events-none absolute left-1 right-1 z-30" style={{ top: `${top}%` }}>
       <div className={`border-t-2 ${styles[tone]}`} />
       <span className={`absolute -top-3 left-1 rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold shadow-sm ${styles[tone]}`}>
         {label}
       </span>
+    </div>
+  );
+}
+
+function BookingChip({
+  booking,
+  room,
+  onSelect,
+}: {
+  booking: Booking;
+  room?: Room;
+  onSelect: (booking: Booking) => void;
+}) {
+  const roomColor = room?.color ?? "#2563eb";
+  const roomLabel = room ? `${room.address}@${room.name}` : "未知地点@未知会议室";
+
+  return (
+    <div className="group/booking relative h-full">
+      <button
+        onPointerDown={(event) => event.stopPropagation()}
+        onPointerUp={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          onSelect(booking);
+        }}
+        className="focus-ring h-full w-full overflow-hidden rounded-md border px-2 py-1.5 text-left text-xs shadow-sm ring-1 ring-white/60"
+        style={{
+          borderColor: roomColor,
+          backgroundColor: `${roomColor}2e`,
+          boxShadow: `inset 4px 0 0 ${roomColor}, 0 1px 3px rgb(15 23 42 / 0.08)`,
+        }}
+      >
+        <span className="block font-semibold">{booking.title}</span>
+        <span className="block text-[var(--muted)]">
+          {formatTime(new Date(booking.startAt))}-{formatTime(new Date(booking.endAt))}
+        </span>
+        <span className="block truncate text-[var(--foreground)]">{roomLabel}</span>
+        <span className="block truncate text-[var(--muted)]">{booking.organizerName}</span>
+      </button>
+      <div className="pointer-events-none invisible absolute left-2 top-full z-[999] mt-2 w-80 rounded-lg border border-slate-200 bg-[#ffffff] p-3 text-left text-xs opacity-0 shadow-2xl ring-1 ring-slate-900/5 transition-opacity delay-[3000ms] duration-150 group-hover/booking:visible group-hover/booking:opacity-100">
+        <div className="mb-2 flex items-center gap-2">
+          <span className="h-3 w-3 rounded-full" style={{ backgroundColor: roomColor }} />
+          <span className="font-semibold">{booking.title}</span>
+        </div>
+        <dl className="space-y-1 text-[var(--muted)]">
+          <div className="flex justify-between gap-3">
+            <dt>时间</dt>
+            <dd className="text-right text-[var(--foreground)]">
+              {formatDateTime(new Date(booking.startAt))} - {formatTime(new Date(booking.endAt))}
+            </dd>
+          </div>
+          <div className="flex justify-between gap-3">
+            <dt>地点</dt>
+            <dd className="text-right text-[var(--foreground)]">{roomLabel}</dd>
+          </div>
+          <div className="flex justify-between gap-3">
+            <dt>预约人</dt>
+            <dd className="text-right text-[var(--foreground)]">{booking.organizerName}</dd>
+          </div>
+          <div>
+            <dt>参会人员</dt>
+            <dd className="mt-1 text-[var(--foreground)]">{booking.people.join("、") || "无"}</dd>
+          </div>
+        </dl>
+      </div>
     </div>
   );
 }
@@ -583,6 +674,47 @@ function PersonPicker({ people, selectedPeople = [] }: { people: Person[]; selec
   );
 }
 
+function SuggestionInput({
+  name,
+  value,
+  setValue,
+  placeholder,
+  suggestions,
+  required = false,
+}: {
+  name: string;
+  value: string;
+  setValue: (value: string) => void;
+  placeholder: string;
+  suggestions: string[];
+  required?: boolean;
+}) {
+  return (
+    <div className="space-y-2">
+      <input
+        className="focus-ring w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm"
+        name={name}
+        value={value}
+        onChange={(event) => setValue(event.target.value)}
+        placeholder={placeholder}
+        required={required}
+      />
+      <div className="flex flex-wrap gap-2">
+        {suggestions.map((suggestion) => (
+          <button
+            key={suggestion}
+            type="button"
+            onClick={() => setValue(suggestion)}
+            className="rounded-md border border-[var(--line)] bg-white px-2 py-1 text-xs font-semibold text-[var(--muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]"
+          >
+            {suggestion}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function BookingForm({
   rooms,
   people,
@@ -604,11 +736,27 @@ function BookingForm({
   endAt: string;
   setEndAt: (endAt: string) => void;
 }) {
+  const [title, setTitle] = useState("");
+  const [organizerName, setOrganizerName] = useState("");
+  const organizerSuggestions = Array.from(new Set([userName, ...people.map((person) => person.name)].filter(Boolean)));
+
   return (
     <form action={createBooking} className="rounded-lg border border-[var(--line)] bg-white p-4 shadow-sm">
       <h3 className="text-base font-semibold">创建预约</h3>
       <div className="mt-4 space-y-3">
-        <input className="focus-ring w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm" name="title" placeholder="会议标题" required />
+        <label className="block text-xs font-semibold text-[var(--muted)]">
+          会议主题
+          <div className="mt-1">
+            <SuggestionInput
+              name="title"
+              value={title}
+              setValue={setTitle}
+              placeholder="输入会议主题"
+              suggestions={MEETING_TITLE_SUGGESTIONS}
+              required
+            />
+          </div>
+        </label>
         <select
           className="focus-ring w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm"
           name="roomId"
@@ -622,7 +770,19 @@ function BookingForm({
             </option>
           ))}
         </select>
-        <input className="focus-ring w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm" name="organizerName" defaultValue={userName} placeholder="预约人" required />
+        <label className="block text-xs font-semibold text-[var(--muted)]">
+          预约人
+          <div className="mt-1">
+            <SuggestionInput
+              name="organizerName"
+              value={organizerName}
+              setValue={setOrganizerName}
+              placeholder="输入预约人，或从下方选择"
+              suggestions={organizerSuggestions}
+              required
+            />
+          </div>
+        </label>
         <label className="block text-xs font-semibold text-[var(--muted)]">
           开始时间
           <input
@@ -645,14 +805,113 @@ function BookingForm({
             required
           />
         </label>
-        <textarea
-          className="focus-ring min-h-20 w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm"
-          name="participantText"
-          placeholder="自由输入参会人员，可用逗号、空格或换行分隔"
-        />
+        <label className="block text-xs font-semibold text-[var(--muted)]">
+          参会人员
+          <textarea
+            className="focus-ring mt-1 min-h-20 w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm"
+            name="participantText"
+            placeholder="自由输入参会人员，可用逗号、空格或换行分隔"
+          />
+        </label>
         <PersonPicker people={people} />
         <button className="focus-ring w-full rounded-md bg-[var(--accent)] px-3 py-2 text-sm font-semibold text-white hover:bg-[var(--accent-strong)]">
           保存预约
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function BookingEditForm({
+  booking,
+  rooms,
+  people,
+  setEditing,
+}: {
+  booking: Booking;
+  rooms: Room[];
+  people: Person[];
+  setEditing: (editing: boolean) => void;
+}) {
+  const [title, setTitle] = useState(booking.title);
+  const [organizerName, setOrganizerName] = useState(booking.organizerName);
+  const organizerSuggestions = Array.from(new Set([booking.organizerName, ...people.map((person) => person.name)].filter(Boolean)));
+
+  return (
+    <form action={updateBooking} className="rounded-lg border border-[var(--line)] bg-white p-4 shadow-sm">
+      <div className="flex items-center justify-between">
+        <h3 className="text-base font-semibold">编辑预约</h3>
+        <button type="button" onClick={() => setEditing(false)} className="text-sm font-semibold text-[var(--muted)]">
+          取消编辑
+        </button>
+      </div>
+      <input type="hidden" name="bookingId" value={booking.id} />
+      <div className="mt-4 space-y-3">
+        <label className="block text-xs font-semibold text-[var(--muted)]">
+          会议主题
+          <div className="mt-1">
+            <SuggestionInput
+              name="title"
+              value={title}
+              setValue={setTitle}
+              placeholder="输入会议主题"
+              suggestions={MEETING_TITLE_SUGGESTIONS}
+              required
+            />
+          </div>
+        </label>
+        <select className="focus-ring w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm" name="roomId" defaultValue={booking.roomId} required>
+          {rooms.filter((room) => room.isActive || room.id === booking.roomId).map((room) => (
+            <option key={room.id} value={room.id}>
+              {room.name}
+            </option>
+          ))}
+        </select>
+        <label className="block text-xs font-semibold text-[var(--muted)]">
+          预约人
+          <div className="mt-1">
+            <SuggestionInput
+              name="organizerName"
+              value={organizerName}
+              setValue={setOrganizerName}
+              placeholder="输入预约人，或从下方选择"
+              suggestions={organizerSuggestions}
+              required
+            />
+          </div>
+        </label>
+        <label className="block text-xs font-semibold text-[var(--muted)]">
+          开始时间
+          <input
+            className="focus-ring mt-1 w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm"
+            name="startAt"
+            type="datetime-local"
+            defaultValue={toDateTimeInputValue(new Date(booking.startAt))}
+            required
+          />
+        </label>
+        <label className="block text-xs font-semibold text-[var(--muted)]">
+          结束时间
+          <input
+            className="focus-ring mt-1 w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm"
+            name="endAt"
+            type="datetime-local"
+            defaultValue={toDateTimeInputValue(new Date(booking.endAt))}
+            required
+          />
+        </label>
+        <label className="block text-xs font-semibold text-[var(--muted)]">
+          参会人员
+          <textarea
+            className="focus-ring mt-1 min-h-20 w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm"
+            name="participantText"
+            defaultValue={booking.people.join(" ")}
+            placeholder="自由输入参会人员，可用逗号、空格或换行分隔"
+          />
+        </label>
+        <PersonPicker people={people} selectedPeople={booking.people} />
+        <button className="focus-ring w-full rounded-md bg-[var(--accent)] px-3 py-2 text-sm font-semibold text-white">
+          更新预约
         </button>
       </div>
     </form>
@@ -675,53 +934,7 @@ function BookingDetail({
   setEditing: (editing: boolean) => void;
 }) {
   if (editing) {
-    return (
-      <form action={updateBooking} className="rounded-lg border border-[var(--line)] bg-white p-4 shadow-sm">
-        <div className="flex items-center justify-between">
-          <h3 className="text-base font-semibold">编辑预约</h3>
-          <button type="button" onClick={() => setEditing(false)} className="text-sm font-semibold text-[var(--muted)]">
-            取消编辑
-          </button>
-        </div>
-        <input type="hidden" name="bookingId" value={booking.id} />
-        <div className="mt-4 space-y-3">
-          <input className="focus-ring w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm" name="title" defaultValue={booking.title} required />
-          <select className="focus-ring w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm" name="roomId" defaultValue={booking.roomId} required>
-            {rooms.filter((room) => room.isActive || room.id === booking.roomId).map((room) => (
-              <option key={room.id} value={room.id}>
-                {room.name}
-              </option>
-            ))}
-          </select>
-          <input className="focus-ring w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm" name="organizerName" defaultValue={booking.organizerName} required />
-          <label className="block text-xs font-semibold text-[var(--muted)]">
-            开始时间
-            <input
-              className="focus-ring mt-1 w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm"
-              name="startAt"
-              type="datetime-local"
-              defaultValue={toDateTimeInputValue(new Date(booking.startAt))}
-              required
-            />
-          </label>
-          <label className="block text-xs font-semibold text-[var(--muted)]">
-            结束时间
-            <input
-              className="focus-ring mt-1 w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm"
-              name="endAt"
-              type="datetime-local"
-              defaultValue={toDateTimeInputValue(new Date(booking.endAt))}
-              required
-            />
-          </label>
-          <textarea className="focus-ring min-h-20 w-full rounded-md border border-[var(--line)] px-3 py-2 text-sm" name="participantText" defaultValue={booking.people.join(" ")} />
-          <PersonPicker people={people} selectedPeople={booking.people} />
-          <button className="focus-ring w-full rounded-md bg-[var(--accent)] px-3 py-2 text-sm font-semibold text-white">
-            更新预约
-          </button>
-        </div>
-      </form>
-    );
+    return <BookingEditForm booking={booking} rooms={rooms} people={people} setEditing={setEditing} />;
   }
 
   return (

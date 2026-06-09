@@ -32,10 +32,28 @@ async function main() {
     { name: "Z106", address: "鼓浪屿校区", capacity: 10, color: "#7c3aed", sortOrder: 9 },
   ];
 
+  const removedRoomIds = ["seed-南山 A101", "seed-远程会议室"];
+
+  await prisma.booking.deleteMany({
+    where: {
+      roomId: {
+        in: removedRoomIds,
+      },
+    },
+  });
+
+  await prisma.room.deleteMany({
+    where: {
+      id: {
+        in: removedRoomIds,
+      },
+    },
+  });
+
   await prisma.room.updateMany({
     where: {
       id: {
-        in: ["seed-南山 A101", "seed-福田 B203", "seed-远程会议室"],
+        in: ["seed-福田 B203"],
       },
     },
     data: { isActive: false },

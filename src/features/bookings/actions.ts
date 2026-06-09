@@ -24,6 +24,18 @@ async function upsertPeople(names: string[]) {
   return people;
 }
 
+async function recordRosterNames(names: string[]) {
+  const now = new Date();
+
+  for (const name of mergePersonNames(names)) {
+    await db.person.upsert({
+      where: { name },
+      create: { name, usageCount: 1, lastUsedAt: now },
+      update: { usageCount: { increment: 1 }, lastUsedAt: now },
+    });
+  }
+}
+
 function formNames(formData: FormData) {
   const freeText = String(formData.get("participantText") || "");
   const checked = formData.getAll("personName").map(String);
@@ -36,7 +48,7 @@ export async function createBooking(formData: FormData) {
   const roomId = String(formData.get("roomId") || "");
   const startAt = new Date(String(formData.get("startAt") || ""));
   const endAt = new Date(String(formData.get("endAt") || ""));
-  const organizerName = String(formData.get("organizerName") || user.username).trim();
+  const organizerName = String(formData.get("organizerName") || "").trim();
   const names = formNames(formData);
 
   try {
@@ -59,6 +71,7 @@ export async function createBooking(formData: FormData) {
       );
     }
 
+    await recordRosterNames([organizerName]);
     const people = await upsertPeople(names);
     const booking = await db.booking.create({
       data: {
@@ -100,10 +113,11 @@ export async function updateBooking(formData: FormData) {
   const roomId = String(formData.get("roomId") || "");
   const startAt = new Date(String(formData.get("startAt") || ""));
   const endAt = new Date(String(formData.get("endAt") || ""));
-  const organizerName = String(formData.get("organizerName") || user.username).trim();
+  const organizerName = String(formData.get("organizerName") || "").trim();
   const names = formNames(formData);
 
   try {
+    if (!title || !roomId || !organizerName) throw new Error("请填写标题、会议室和预约人");
     assertValidBookingRange(startAt, endAt);
     const existing = await db.booking.findUnique({ where: { id: bookingId } });
     if (!existing) throw new Error("预约不存在");
@@ -125,6 +139,7 @@ export async function updateBooking(formData: FormData) {
       throw new Error(`与「${conflict.title}」时间冲突`);
     }
 
+    await recordRosterNames([organizerName]);
     const people = await upsertPeople(names);
     await db.bookingPerson.deleteMany({ where: { bookingId } });
     const booking = await db.booking.update({
